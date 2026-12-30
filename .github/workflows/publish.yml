@@ -21,26 +21,49 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install repo tools
+        shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y reprepro createrepo-c rpm
+          sudo apt-get install -y reprepro createrepo-c rpm gnupg gpgv
 
       - name: Import signing key
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
-          echo "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import
-          KEYID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/ {print $5; exit}')
+          set -euo pipefail
+          GNUPGHOME=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
+          export GNUPGHOME
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$SIGNING_KEY" | gpg --batch --import
+          KEYID=$(gpg --batch --list-secret-keys --with-colons |
+            awk -F: '$1 == "sec" {primary=1} primary && $1 == "fpr" {print $10; primary=0}')
+          [[ $KEYID =~ ^[[:xdigit:]]{40,64}$ ]] || { echo "Expected one signing key" >&2; exit 1; }
           echo "KEYID=$KEYID" >> "$GITHUB_ENV"
 
       - name: Build apt + yum repositories
         env:
           # Fine-grained PAT (Contents: read) granted on every snstac org repo
           # listed in products.txt, stored as the PACKAGES_READ_TOKEN repo secret.
-          # github.token is scoped to this repo only and cannot `gh release download`
+          # github.token is scoped to this repo only and cannot download
           # from the now-private sibling product repos. See README "Repository secret".
           GH_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
         run: ./build-repo.sh
+
+      - name: Remove temporary signing keyring
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ${GNUPGHOME:-} == "$RUNNER_TEMP"/signing.???????? ]]; then
+            gpgconf --kill gpg-agent
+            rm -rf -- "$GNUPGHOME"
+          fi
 
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -24,12 +24,12 @@ sudo dnf install lincot cockpit-lincot
 
 ## Adding a product
 
-Add its `owner/repo` to `products.txt`. Its latest release must carry versioned `.deb` and/or `.rpm` assets (stable `*latest*` aliases and `.src.rpm` files are ignored). New releases are picked up by the daily run, or immediately via **Actions → publish → Run workflow**.
+Add its `owner/repo` to `products.txt`. Its latest release must carry versioned `.deb` and/or `.rpm` assets (stable `*latest*` aliases and `.src.rpm` files are ignored). Use unique filenames across products: start with a letter or digit and use only ASCII letters, digits, dots, underscores, plus signs, tildes and hyphens. New releases are picked up by the daily run, or immediately via **Actions → publish → Run workflow**.
 
 ## Repository secret: `PACKAGES_READ_TOKEN`
 
 The publish workflow downloads each product's latest release assets with
-`gh release download`. Since most product repos are **private**, the default
+`gh api` by asset ID. Since most product repos are **private**, the default
 `github.token` (scoped to this repo only) can no longer read their releases.
 Set the repo secret **`PACKAGES_READ_TOKEN`** to a **fine-grained personal
 access token** configured as follows:
@@ -37,7 +37,7 @@ access token** configured as follows:
 | Field | Value |
 |---|---|
 | Token type | Fine-grained PAT (Settings → Personal access tokens → Tokens → Fine-grained tokens) |
-| Repository access | **Only select repositories** — every `owner/repo` in [`products.txt`](products.txt) (38 repos; 31 now private, 7 still public) |
+| Repository access | **Only select repositories** — every `owner/repo` in [`products.txt`](products.txt), plus `snstac/aiscot` for the pinned iconset |
 | Expiration | Per org policy (recommend 90 days; renew before expiry) |
 | Permissions | **Contents: Read-only** on each selected repo (Metadata: Read-only is always granted) |
 
@@ -49,12 +49,34 @@ daily build will 403 on that repo.
 
 ## Signing key
 
-Packages, apt `Release`, and yum `repomd.xml` are signed with the snstac packaging key (RSA-4096, `oss@snstac.com`). The private key exists only in this repo's `GPG_PRIVATE_KEY` Actions secret and in offline backup. Public key: [`snstac.asc`](https://snstac.github.io/packages/snstac.asc).
+The snstac packaging key (RSA-4096, `oss@snstac.com`) signs apt `Release` and `InRelease`, yum `repomd.xml` and individual RPMs. Apt authenticates the debs through the signed indexes, not individual deb signatures. The publish job imports the `GPG_PRIVATE_KEY` Actions secret into a temporary keyring. Public key: [`snstac.asc`](https://snstac.github.io/packages/snstac.asc).
 
 ## Building locally
 
-```sh
-sudo apt install reprepro createrepo-c rpm
-gpg --import <private key>
-KEYID=<keyid> ./build-repo.sh   # builds into site/
+For a real build, set `GH_TOKEN` as described above and `KEYID` to the fingerprint of an available signing key. Use a dedicated checkout and keyring. The script stages a fresh build in the checkout and verifies it before replacing `site/`. It does not deploy.
+
+```bash
+sudo apt install gh reprepro createrepo-c rpm gnupg gpgv python3
+./build-repo.sh
+```
+
+The default is a fresh release date and revision. To reproduce metadata, set `SOURCE_DATE_EPOCH` to a Unix timestamp valid for the signing key. This also fixes signing times. Use identical package bytes, RSA key, configuration and tool versions; the latest GitHub releases themselves are not pinned.
+
+## Offline verification
+
+Verify a static copy against a **separately trusted** binary export of the signing public key. Do not use the site's own key as the trust anchor. The verifier checks both published key formats, both apt signatures and their agreement, the SHA-256 chain through plain and gzipped Packages to every deb, and the signed yum metadata through primary XML to every RPM. RPM signature checks use a temporary database.
+
+```bash
+python3 verify_repo.py site /path/to/trusted-public-key.gpg
+```
+
+To test without a product token or signing key, install the build dependencies above plus `dpkg-dev`, `shellcheck`, `pytest` and `ruff`. The suite substitutes only the GitHub client, builds synthetic packages with `dpkg-deb` and `rpmbuild`, and generates a disposable RSA key outside the checkout. Missing tools fail the run rather than skipping tests.
+
+```bash
+shellcheck build-repo.sh tests/gh.sh
+bash -n build-repo.sh
+bash -n tests/gh.sh
+ruff check .
+pytest -q -ra
+git diff --check
 ```
